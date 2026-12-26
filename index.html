@@ -32,6 +32,13 @@ button:focus-visible{outline:3px solid #ffb74e;outline-offset:-3px}
 #board button:nth-child(n+73){border-bottom:none}
 #board .given{color:#222742;font-weight:700}
 #board .peer{background:#f2f2ff}
+#board .available{background:#bcefd2}
+.toggle{display:flex;align-items:center;gap:7px;cursor:pointer}
+.toggle input{appearance:none;margin:0;width:36px;height:21px;border-radius:20px;background:#b6bacb;cursor:pointer;padding:3px}
+.toggle input:checked{background:#5c50d6}
+.toggle input:before{content:"";display:block;background:white;border-radius:50%;width:15px;height:15px;transition:transform .15s}
+.toggle input:checked:before{transform:translateX(15px)}
+#legend{margin-top:8px;color:#197355;font-size:13px}
 #board .same{background:#dcd8ff}
 #board .sel{background:#6355db;color:white}
 #board .bad{background:#ffe4e8;color:#bd2545}
@@ -63,7 +70,8 @@ progress{margin:8px 0 10px}#msg{margin-top:8px;font-size:13px}
 <article><aside>
 <div class="title"><span id="nameplate"></span><span id="status"></span></div>
 <progress id="bar" aria-label="填格进度"></progress>
-<div id="board"></div><div id="msg" role="status"></div>
+<div class="row" style="margin-bottom:10px"><label class="toggle"><input id="exclude" type="checkbox" role="switch">可填位置高亮</label><label class="toggle"><input id="auto" type="checkbox" role="switch">自动填充</label></div>
+<div id="board"></div><div id="legend" role="status" hidden></div><div id="msg" role="status"></div>
 </aside>
 <section>
 <div id="picker"><div class="row"><b>选择题目</b><select id="level" aria-label="难度"></select></div><div class="grid" id="games"></div></div>
@@ -78,12 +86,16 @@ let save={};try{save=JSON.parse(localStorage.sudoku25||'{}')}catch{}
 let k=save.current||0,a,p,s,q,H,errors
 const games=buttons('games',5,i=>openGame(k-k%5+i)),cells=buttons('board',81,i=>{q=i;draw()}),keys=buttons('keys',9,i=>put(i+1))
 function openGame(i){
- k=i;[p,s]=D[k];a=[...(save[k]||p)];q=a.indexOf('0');if(q<0)q=p.indexOf('0');H=[];errors=[];draw()
+ k=i;[p,s]=D[k];a=[...(save[k]||p)];q=a.indexOf('0');if(q<0)q=p.indexOf('0');H=[];errors=[];complete(true)
 }
 const names=['入门','简单','中等','困难','专家']
 $('level').innerHTML=names.map((n,i)=>'<option value="'+i+'">'+(i+1)+' · '+n+'</option>').join('')
 $('level').onchange=()=>openGame(5*Number($('level').value))
 $('assist').checked=!!save.assist
+$('exclude').checked=!!save.exclude
+$('auto').checked=!!save.auto
+$('auto').onchange=()=>{save.auto=$('auto').checked;complete(true)}
+$('exclude').onchange=()=>{save.exclude=$('exclude').checked;draw()}
 $('assist').onchange=()=>{save.assist=$('assist').checked;draw()}
 function related(i,j){
  return Math.floor(i/9)===Math.floor(j/9)||i%9===j%9||box(i)===box(j)
@@ -100,10 +112,19 @@ function draw(){
   e.className=j===k?'on':''
  })
  const conflicts=a.map((v,i)=>+v&&a.some((w,j)=>i!==j&&v===w&&related(i,j)))
+ const digit=save.exclude?Number(a[q]):0
+ const available=a.map((v,i)=>!!digit&&!+v&&!a.some((w,j)=>+w===digit&&related(i,j)))
+ const count=available.filter(Boolean).length
+ $('legend').hidden=!digit
+ $('legend').textContent=digit?'绿色空格可填数字 '+digit+' · 共 '+count+' 格':''
  cells.forEach((e,i)=>{
   e.textContent=+a[i]?a[i]:''
   e.setAttribute('aria-label','第'+(1+Math.floor(i/9))+'行第'+(1+i%9)+'列 '+(e.textContent||'空格'))
   e.className=(+p[i]?'given ':'')+(q===i?'sel':+a[q]&&a[q]===a[i]?'same':related(i,q)?'peer':'')+(errors.includes(i)||conflicts[i]?' bad':'')
+  if(available[i]){
+   e.className='available'
+   e.setAttribute('aria-label','第'+(1+Math.floor(i/9))+'行第'+(1+i%9)+'列 空格，可填'+digit)
+  }
  })
  keys.forEach((e,i)=>{
   let n=i+1,left=9-a.filter(v=>+v===n).length
@@ -129,7 +150,39 @@ function draw(){
  $('hint').disabled=done
 }
 function box(i){return Math.floor(i/27)*3+Math.floor(i%9/3)}
-function put(n){if(+p[q]||a[q]==n)return;H.push([a.slice(),q]);a[q]=String(n);errors=[];draw()}
+const indices=Array.from({length:81},(_,i)=>i)
+const units=[i=>Math.floor(i/9),i=>i%9,box].flatMap(group=>
+ Array.from({length:9},(_,n)=>indices.filter(i=>group(i)===n)))
+const digits=[...'123456789']
+function forcedMove(){
+ for(const unit of units){
+  const empty=unit.filter(i=>a[i]==='0')
+  if(empty.length===1)return [empty[0],digits.find(d=>!unit.some(i=>a[i]===d))]
+ }
+ for(const d of digits){
+  if(a.filter(v=>v===d).length!==8)continue
+  const places=indices.filter(i=>a[i]==='0'&&!a.some((v,j)=>v===d&&related(i,j)))
+  if(places.length===1)return [places[0],d]
+ }
+}
+function complete(snapshot){
+ if(!save.auto){draw();return}
+ // Avoid cascading deductions from an incorrect entry.
+ if(a.some((v,i)=>+v&&v!==s[i])){
+  draw()
+  $('msg').textContent='自动填充已暂停，请检查已填数字。'
+  return
+ }
+ let count=0
+ for(let move=forcedMove();move;move=forcedMove()){
+  if(!count&&snapshot)H.push([a.slice(),q])
+  a[move[0]]=move[1]
+  count++
+ }
+ draw()
+ if(count)$('msg').textContent='自动填充了 '+count+' 格。'+(a.includes('0')?'可撤销本轮填写。':'恭喜通关！')
+}
+function put(n){if(+p[q]||a[q]==n)return;H.push([a.slice(),q]);a[q]=String(n);errors=[];if(+n)complete(false);else draw()}
 $('undo').onclick=()=>{if(H.length){[a,q]=H.pop();errors=[];draw()}}
 $('reset').onclick=()=>{H.push([a.slice(),q]);a=[...p];errors=[];draw()}
 $('check').onclick=()=>{errors=a.map((v,i)=>+v&&v!==s[i]?i:-1).filter(i=>i>=0);draw();if(!errors.length&&a.join('')!==s)$('msg').textContent=errors.length?'有 '+errors.length+' 处错误，已标红。':'目前填写的数字都正确。'}
